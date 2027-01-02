@@ -171,6 +171,13 @@ _BROWSER_CALLS = frozenset({
     *(f"selenium.webdriver.{name}" for name in ("chrome", "firefox", "edge", "safari", "remote")),
     "playwright.sync_api.sync_playwright", "playwright.async_api.async_playwright",
 })
+#: Calls that open a Docker client, resolved through imports, so a project's
+#: own ``docker`` module does not count. The mode is ``execute`` because
+#: starting containers can grant full host access.
+_DOCKER_CALLS = frozenset({
+    "docker.from_env", "docker.dockerclient",
+    "docker.client.from_env", "docker.client.dockerclient",
+})
 #: Calls that open an email transport or send email, resolved through imports.
 #: Only outbound email libraries count; reading mailboxes (``imaplib``) or
 #: building messages (``email``) do not.
@@ -610,6 +617,15 @@ def _is_browser_call(doc, call_name, relative_imports=frozenset(), import_graph=
         return False
     qualified = _qualified(doc, call_name)
     return qualified in _BROWSER_CALLS and not (
+        import_graph and import_graph.resolve_symbol(qualified))
+
+
+def _is_docker_call(doc, call_name, relative_imports=frozenset(), import_graph=None):
+    """True for a Docker client call, not one from the project's own module."""
+    if call_name.split(".", 1)[0] in relative_imports:
+        return False
+    qualified = _qualified(doc, call_name)
+    return qualified in _DOCKER_CALLS and not (
         import_graph and import_graph.resolve_symbol(qualified))
 
 
@@ -1306,8 +1322,8 @@ def body_capabilities(doc, units, framework, path, lambdas=frozenset(),
                       cloud_modes=None, http_modes=None, boto3_sessions=None,
                       aws_modes=None, nested_call_owners=None, helper_tools=None,
                       import_graph=None):
-    """Capabilities of the shell, code, database, cloud, email, payment, messaging,
-    browser, file and HTTP calls in bodies.
+    """Capabilities of the shell, code, container, database, cloud, email, payment,
+    messaging, browser, file and HTTP calls in bodies.
 
     A call in a tool's body carries that tool's identity. A call in a
     same-file helper that tools reach carries the identity of each of them,
@@ -1390,6 +1406,10 @@ def body_capabilities(doc, units, framework, path, lambdas=frozenset(),
         elif _is_browser_call(doc, call["name"], relative_imports, import_graph):
             caps.append(make_capability("browser", "Browser", framework,
                                         call["name"], confidence=0.9, risk_weight=1.5,
+                                        access_mode="execute", **common))
+        elif _is_docker_call(doc, call["name"], relative_imports, import_graph):
+            caps.append(make_capability("container", "Container", framework,
+                                        call["name"], confidence=0.9, risk_weight=1.6,
                                         access_mode="execute", **common))
         elif is_file_call(name) or _is_file_change(name, _MUTATE_FILE + _WRITE_FILE):
             caps.append(make_capability("filesystem_access", "Filesystem", framework,

@@ -2218,3 +2218,103 @@ def test_local_cassandra_module_is_not_reported_as_database(tmp_path):
             return Cluster(["127.0.0.1"]).connect("demo").execute(cql)
     """)
     assert _attributed(report) == {}
+
+
+@pytest.mark.parametrize(("imports", "call"), [
+    ("import docker", "docker.from_env()"),
+    ("import docker", "docker.DockerClient(base_url='unix://var/run/docker.sock')"),
+    ("import docker as d", "d.from_env()"),
+    ("from docker import from_env", "from_env()"),
+    ("from docker import DockerClient as Client", "Client()"),
+    ("from docker.client import DockerClient", "DockerClient()"),
+    ("from docker.client import from_env as connect_docker", "connect_docker()"),
+])
+def test_docker_client_in_a_tool_belongs_to_the_tool(tmp_path, imports, call):
+    report = _scan(tmp_path, f"""
+        {imports}
+        from agents import function_tool
+
+        @function_tool
+        def run_box(image: str) -> str:
+            return {call}
+
+        @function_tool
+        def add(a: int, b: int) -> int:
+            return a + b
+    """)
+    assert _attributed(report) == {"tool:run-box": {"container": "execute"}}
+    assert any(f["rule_id"] == "CAP_docker" for f in report["findings"])
+
+
+@pytest.mark.parametrize(("imports", "call"), [
+    ("from . import docker", "docker.from_env()"),
+    ("from .docker import DockerClient", "DockerClient()"),
+    ("from app.docker import from_env", "from_env()"),
+    ("import docker", "docker.from_env()"),
+    ("from docker import DockerClient", "DockerClient()"),
+])
+def test_a_projects_own_docker_module_is_not_container_access(tmp_path, imports, call):
+    (tmp_path / "docker.py").write_text("from_env = DockerClient = lambda: None\n", encoding="utf-8")
+    report = _scan(tmp_path, f"""
+        {imports}
+        from agents import function_tool
+
+        @function_tool
+        def run_box(image: str) -> str:
+            return {call}
+    """)
+    assert _attributed(report) == {}
+
+
+def test_a_docker_import_without_a_call_gives_the_tool_no_access(tmp_path):
+    report = _scan(tmp_path, """
+        import docker
+        from agents import function_tool
+
+        @function_tool
+        def describe(client: docker.DockerClient) -> str:
+            return str(client)
+    """)
+    assert _attributed(report) == {}
+
+
+def test_tool_gaining_docker_is_a_critical_escalation(tmp_path):
+    import json
+
+    from safeai.cmd.cli import main
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    target = project / "agent.py"
+    target.write_text(textwrap.dedent("""\
+        from agents import function_tool
+
+        @function_tool
+        def runner(image: str) -> str:
+            return image
+    """), encoding="utf-8")
+    before = run_scan(str(project))
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(before), encoding="utf-8")
+
+    target.write_text(textwrap.dedent("""\
+        import docker
+        from agents import function_tool
+
+        @function_tool
+        def runner(image: str) -> str:
+            return docker.from_env().containers.run(image, "echo hi")
+    """), encoding="utf-8")
+    after = run_scan(str(project), baseline_report=before)
+    tool_diff = next(
+        t for t in after["capability_diff"]["tools"] if t["tool_key"] == "tool:runner"
+    )
+    assert any(
+        e["id"] == "ESC_SHELL_ADDED" and e["severity"] == "critical"
+        for e in tool_diff["escalations"]
+    )
+    assert main([
+        "scan", str(project), "--no-registry",
+        "--baseline", str(baseline),
+        "--fail-on-escalation", "critical",
+    ]) == 1

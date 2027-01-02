@@ -328,7 +328,7 @@ while True:
 | **OWASP LLM** | LLM06 |
 | **Risk Category** | Capability |
 | **Score Contribution** | 8 |
-| **Detection** | Regex: `import docker`, `from docker`, `DockerClient`, `docker\.run`, `containers\.run` |
+| **Detection** | Regex: `import docker`, `from docker`, `DockerClient`, `docker\.run`, `containers\.run`. `docker.from_env()` and `docker.DockerClient()` in a tool body, resolved through imports, are also reported as that tool's `container` execute access |
 
 **Evidence example:**
 ```python
