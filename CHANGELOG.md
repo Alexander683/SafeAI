@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Docker client calls are linked to the tool that uses them**
+  ([#651](https://github.com/IkarusAILabs/SafeAI/issues/651)).
+  `docker.from_env()` and `docker.DockerClient()` inside a tool body (resolved
+  through imports, ignoring relative imports and a project's own `docker`
+  module) now report `container: execute` on that tool and trigger
+  `ESC_SHELL_ADDED` (`critical`) in `--fail-on-escalation`, while keeping
+  `CAP_docker` findings intact. Existing baselines can show new access once.
 - **smolagents `PythonInterpreterTool` is recognised as code execution**
   ([#693](https://github.com/IkarusAILabs/SafeAI/issues/693)). `smolagents` now
   maps `PythonInterpreterTool` (including aliased, module-attribute, and
