@@ -103,6 +103,7 @@ _DATABASE_CALLS = frozenset({
     "redis.asyncio.redis", "redis.asyncio.from_url", "redis.asyncio.redis.from_url",
     "elasticsearch.elasticsearch", "elasticsearch.asyncelasticsearch",
     "clickhouse_connect.get_client", "clickhouse_connect.get_async_client",
+    "snowflake.connector.connect",
     "cassandra.cluster.cluster",
 })
 #: Creating an S3 client or resource in a tool is cloud storage access.
