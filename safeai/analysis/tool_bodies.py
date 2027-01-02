@@ -613,6 +613,24 @@ def _is_browser_call(doc, call_name, relative_imports=frozenset(), import_graph=
         import_graph and import_graph.resolve_symbol(qualified))
 
 
+def _is_k8s_call(doc, call_name, relative_imports=frozenset(), import_graph=None):
+    """True for a Kubernetes API client call, not one from the project's own module."""
+    if call_name.split(".", 1)[0] in relative_imports:
+        return False
+    qualified = _qualified(doc, call_name)
+    if import_graph and import_graph.resolve_symbol(qualified):
+        return False
+    if qualified == "kubernetes.dynamic.dynamicclient":
+        return True
+    prefix, sep, cls = qualified.rpartition(".")
+    return bool(
+        sep
+        and (prefix == "kubernetes.client" or prefix.startswith("kubernetes.client.api."))
+        and cls.endswith("api")
+        and cls != "api"
+    )
+
+
 def _is_unsafe_load(doc, call):
     """True for a pickle-style load, or a YAML load with an unsafe loader."""
     name = _qualified(doc, call["name"])
@@ -1094,6 +1112,55 @@ def _cloud_access_modes(content):
     return modes
 
 
+def _k8s_read_method(method):
+    return method.startswith(("read_", "list_"))
+
+
+def _k8s_access_modes(content, doc, relative_imports=frozenset(), import_graph=None):
+    """``{line: mode}`` for Kubernetes API client creations, from how the client is used.
+
+    ``read`` only when every use of the client is a direct call of a ``read_`` or
+    ``list_`` method, and ``write`` for everything else (including returning or
+    passing the client on).
+    """
+    modes = {}
+    if not any(
+        local not in relative_imports and _matches_prefix(target, ("kubernetes",))
+        for mapping in (doc.imports, doc.from_imports)
+        for local, target in mapping.items()
+    ):
+        return modes
+    for function in ast.walk(ast.parse(content)):
+        if not isinstance(function, _FUNCTION_NODES):
+            continue
+        nodes = list(ast.walk(function))
+        read = {id(n.func.value) for n in nodes
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and _k8s_read_method(n.func.attr)}
+        k8s_nodes = {id(n) for n in nodes
+                     if isinstance(n, ast.Call)
+                     and _is_k8s_call(doc, _call_name(n), relative_imports, import_graph)}
+        if not k8s_nodes:
+            continue
+        names = {}
+        for node in nodes:
+            if (isinstance(node, ast.Assign) and id(node.value) in k8s_nodes
+                    and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)):
+                names[id(node.value)] = node.targets[0].id
+        for node in nodes:
+            if id(node) not in k8s_nodes:
+                continue
+            uses = [n for n in nodes if isinstance(n, ast.Name)
+                    and isinstance(n.ctx, ast.Load)
+                    and n.id == names.get(id(node))]
+            only_reads = id(node) in read or bool(uses) and all(
+                id(n) in read for n in uses)
+            if modes.get(node.lineno) != "write":
+                modes[node.lineno] = "read" if only_reads else "write"
+    return modes
+
+
 def _aws_method_mode(service, method):
     """The access one client method gives; a method that is not known to read is ``mutate``."""
     if method in _AWS_EXECUTE_METHODS.get(service, ()):
@@ -1305,9 +1372,9 @@ def body_capabilities(doc, units, framework, path, lambdas=frozenset(),
                       stripe_clients=frozenset(), relative_imports=frozenset(),
                       cloud_modes=None, http_modes=None, boto3_sessions=None,
                       aws_modes=None, nested_call_owners=None, helper_tools=None,
-                      import_graph=None):
-    """Capabilities of the shell, code, database, cloud, email, payment, messaging,
-    browser, file and HTTP calls in bodies.
+                      import_graph=None, k8s_modes=None):
+    """Capabilities of the shell, code, container, database, cloud, email, payment,
+    messaging, browser, file and HTTP calls in bodies.
 
     A call in a tool's body carries that tool's identity. A call in a
     same-file helper that tools reach carries the identity of each of them,
@@ -1391,6 +1458,12 @@ def body_capabilities(doc, units, framework, path, lambdas=frozenset(),
             caps.append(make_capability("browser", "Browser", framework,
                                         call["name"], confidence=0.9, risk_weight=1.5,
                                         access_mode="execute", **common))
+        elif _is_k8s_call(doc, call["name"], relative_imports, import_graph):
+            caps.append(make_capability(
+                "container", "Container", framework, call["name"],
+                confidence=0.9, risk_weight=1.4,
+                access_mode=(k8s_modes or {}).get(call.get("line"), "write"),
+                **common))
         elif is_file_call(name) or _is_file_change(name, _MUTATE_FILE + _WRITE_FILE):
             caps.append(make_capability("filesystem_access", "Filesystem", framework,
                                         call["name"], confidence=0.85, risk_weight=1.2,
@@ -1453,7 +1526,9 @@ def attach_tool_bodies(parsed, path, content, framework, as_names=False, units=N
                                  boto3_sessions, _aws_access_modes(content),
                                  nested_call_owners=nested_owners,
                                  helper_tools=helper_tools,
-                                 import_graph=import_graph)
+                                 import_graph=import_graph,
+                                 k8s_modes=_k8s_access_modes(
+                                     content, doc, relative_imports, import_graph))
         + _shared_connection_capabilities(content, doc, units, framework, path,
                                           helper_tools)
         + _shared_http_capabilities(content, doc, units, framework, path,

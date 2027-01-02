@@ -353,7 +353,7 @@ client.containers.run("alpine", "echo hello")
 | **OWASP LLM** | LLM06 |
 | **Risk Category** | Capability |
 | **Score Contribution** | 8 |
-| **Detection** | Regex: `import kubernetes`, `from kubernetes`, `kubectl`, `kube_config`, `KubeConfig`, `k8s` |
+| **Detection** | Regex: `import kubernetes`, `from kubernetes`, `kubectl`, `kube_config`, `KubeConfig`, `k8s`. Kubernetes API client calls such as `kubernetes.client.CoreV1Api()` in a tool body, resolved through imports, are also reported as that tool's `container` access (`read` when every use calls a `read_*` or `list_*` method, otherwise `write`) |
 
 **Evidence example:**
 ```python

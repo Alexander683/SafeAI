@@ -2218,3 +2218,158 @@ def test_local_cassandra_module_is_not_reported_as_database(tmp_path):
             return Cluster(["127.0.0.1"]).connect("demo").execute(cql)
     """)
     assert _attributed(report) == {}
+
+
+@pytest.mark.parametrize(("imports", "body", "mode"), [
+    (
+        "from kubernetes import client",
+        "return client.CoreV1Api().delete_namespace(name)",
+        "write",
+    ),
+    (
+        "from kubernetes import client",
+        "return client.CoreV1Api().list_namespaced_pod(name)",
+        "read",
+    ),
+    (
+        "from kubernetes.client import AppsV1Api as Apps",
+        "api = Apps()\n            return api.read_namespaced_deployment(name, 'default')",
+        "read",
+    ),
+    (
+        "from kubernetes.client.api.batch_v1_api import BatchV1Api",
+        "api = BatchV1Api()\n            api.list_namespaced_job(name)\n            return api.create_namespaced_job(name, {})",
+        "write",
+    ),
+    (
+        "from kubernetes import client",
+        "return client.CoreV1Api()",
+        "write",
+    ),
+    (
+        "from kubernetes.dynamic import DynamicClient",
+        "return DynamicClient(None)",
+        "write",
+    ),
+])
+def test_kubernetes_api_in_a_tool_reports_container_mode(tmp_path, imports, body, mode):
+    report = _scan(tmp_path, f"""
+        {imports}
+        from langchain.tools import tool
+
+        @tool
+        def cluster_op(name: str):
+            \"\"\"Operate on a namespace.\"\"\"
+            {body}
+
+        @tool
+        def add(a: int, b: int) -> int:
+            \"\"\"Add.\"\"\"
+            return a + b
+    """)
+    assert _attributed(report) == {"tool:cluster-op": {"container": mode}}
+    assert any(f["rule_id"] == "CAP_kubernetes" for f in report["findings"])
+
+
+@pytest.mark.parametrize(("imports", "call"), [
+    ("from . import kubernetes", "kubernetes.client.CoreV1Api().list_namespace()"),
+    ("from .kubernetes import client", "client.CoreV1Api().list_namespace()"),
+    ("from app.kubernetes import client", "client.CoreV1Api().list_namespace()"),
+    ("from kubernetes import client", "client.CoreV1Api().list_namespace()"),
+    ("from kubernetes.client import CoreV1Api", "CoreV1Api().list_namespace()"),
+])
+def test_a_projects_own_kubernetes_module_is_not_container_access(tmp_path, imports, call):
+    k8s_pkg = tmp_path / "kubernetes"
+    k8s_pkg.mkdir()
+    (k8s_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (k8s_pkg / "client.py").write_text("class CoreV1Api: pass\n", encoding="utf-8")
+    report = _scan(tmp_path, f"""
+        {imports}
+        from agents import function_tool
+
+        @function_tool
+        def list_ns():
+            return {call}
+    """)
+    assert _attributed(report) == {}
+
+
+def test_kubernetes_model_or_unused_import_gives_no_access(tmp_path):
+    report = _scan(tmp_path, """
+        from kubernetes import client
+        from agents import function_tool
+
+        @function_tool
+        def build_pod(name: str):
+            return client.V1Pod(metadata=client.V1ObjectMeta(name=name))
+    """)
+    assert _attributed(report) == {}
+
+
+def test_tool_gaining_kubernetes_escalates_and_read_to_write_escalates(tmp_path):
+    import json
+
+    from safeai.cmd.cli import main
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    target = project / "agent.py"
+    target.write_text(textwrap.dedent("""\
+        from langchain.tools import tool
+
+        @tool
+        def cleanup(name: str):
+            \"\"\"Clean up.\"\"\"
+            return name
+    """), encoding="utf-8")
+    before = run_scan(str(project))
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(before), encoding="utf-8")
+
+    target.write_text(textwrap.dedent("""\
+        from kubernetes import client
+        from langchain.tools import tool
+
+        @tool
+        def cleanup(name: str):
+            \"\"\"Clean up.\"\"\"
+            return client.CoreV1Api().list_namespaced_pod(name)
+    """), encoding="utf-8")
+    after_read = run_scan(str(project), baseline_report=before)
+    diff_read = next(
+        t for t in after_read["capability_diff"]["tools"] if t["tool_key"] == "tool:cleanup"
+    )
+    assert any(
+        e["id"] == "ESC_SHELL_ADDED" and e["severity"] == "critical"
+        for e in diff_read["escalations"]
+    )
+    assert main([
+        "scan", str(project), "--no-registry",
+        "--baseline", str(baseline),
+        "--fail-on-escalation", "critical",
+    ]) == 1
+
+    baseline_read = tmp_path / "baseline_read.json"
+    baseline_read.write_text(json.dumps(after_read), encoding="utf-8")
+    target.write_text(textwrap.dedent("""\
+        from kubernetes import client
+        from langchain.tools import tool
+
+        @tool
+        def cleanup(name: str):
+            \"\"\"Clean up.\"\"\"
+            return client.CoreV1Api().delete_namespace(name)
+    """), encoding="utf-8")
+    after_write = run_scan(str(project), baseline_report=after_read)
+    diff_write = next(
+        t for t in after_write["capability_diff"]["tools"] if t["tool_key"] == "tool:cleanup"
+    )
+    assert any(
+        e["id"] == "ESC_ACCESS_MODE_INCREASED" and e["severity"] == "high"
+        for e in diff_write["escalations"]
+    )
+    assert main([
+        "scan", str(project), "--no-registry",
+        "--baseline", str(baseline_read),
+        "--fail-on-escalation", "high",
+    ]) == 1

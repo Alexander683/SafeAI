@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Kubernetes API client calls are linked to the tool that uses them**
+  ([#651](https://github.com/IkarusAILabs/SafeAI/issues/651)).
+  `kubernetes.client.*Api()` (such as `CoreV1Api()`, `AppsV1Api()`) and
+  `kubernetes.dynamic.DynamicClient()` inside a tool body (resolved through
+  imports, ignoring relative imports and a project's own `kubernetes` module)
+  now report `container` access on that tool (`read` when every use calls a
+  `read_*` or `list_*` method, `write` otherwise) and trigger `ESC_SHELL_ADDED`
+  (`critical`) on new access or `ESC_ACCESS_MODE_INCREASED` (`high`) when
+  widened from `read` to `write`, while keeping `CAP_kubernetes` findings
+  intact. Existing baselines can show new access once.
 - **Snowflake connections are recognised as database access**
   ([#702](https://github.com/IkarusAILabs/SafeAI/issues/702)).
   `snowflake.connector.connect()` (both inside a tool body and via a
