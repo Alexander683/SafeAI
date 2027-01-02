@@ -711,6 +711,144 @@ def test_a_lookalike_shared_connection_is_not_database_access(tmp_path):
     assert _attributed(report) == {}
 
 
+def test_shared_cursor_from_issue_example_attributes_database_write(tmp_path):
+    report = _scan(tmp_path, """
+        import sqlite3
+        from agents import function_tool
+
+        cursor = sqlite3.connect("notes.db").cursor()
+
+        @function_tool
+        def remove_note(note_id: str):
+            \"\"\"Remove a note.\"\"\"
+            cursor.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+            return "removed"
+    """)
+    assert _attributed(report) == {"tool:remove-note": {"databases": "write"}}
+
+
+@pytest.mark.parametrize(("imports", "setup", "use"), [
+    # sqlite3 cursor: one line and two steps
+    ("import sqlite3", "handle = sqlite3.connect('notes.db').cursor()", "handle.execute('DELETE FROM notes')"),
+    ("import sqlite3", "conn = sqlite3.connect('notes.db')\nhandle = conn.cursor()", "handle.execute('DELETE FROM notes')"),
+    # Cassandra session: one line and two steps
+    ("from cassandra.cluster import Cluster", "handle = Cluster(['127.0.0.1']).connect('notes')", "handle.execute('SELECT * FROM notes')"),
+    ("from cassandra.cluster import Cluster", "cluster = Cluster(['127.0.0.1'])\nhandle = cluster.connect('notes')", "handle.execute('SELECT * FROM notes')"),
+    # MongoDB attribute and subscript: one line and two steps
+    ("from pymongo import MongoClient", "handle = MongoClient().app.notes", "handle.delete_one({'id': 1})"),
+    ("from pymongo import MongoClient", "client = MongoClient()\ndb = client.app\nhandle = db.notes", "handle.delete_one({'id': 1})"),
+    ("from pymongo import MongoClient", "handle = MongoClient()['app']", "handle['notes'].delete_one({'id': 1})"),
+    ("from pymongo import MongoClient", "client = MongoClient()\ndb = client['app']\nhandle = db['notes']", "handle.delete_one({'id': 1})"),
+    ("from motor.motor_asyncio import AsyncIOMotorClient", "handle = AsyncIOMotorClient().app.notes", "handle.delete_one({'id': 1})"),
+    # Redis pipeline: one line and two steps
+    ("import redis", "handle = redis.Redis().pipeline()", "handle.set('k', 'v')"),
+    ("import redis", "r = redis.Redis()\nhandle = r.pipeline()", "handle.set('k', 'v')"),
+    # Session method on a connection
+    ("import sqlite3", "conn = sqlite3.connect('notes.db')\nhandle = conn.session()", "handle.execute('SELECT 1')"),
+])
+def test_shared_derived_database_handles_belong_to_tool(tmp_path, imports, setup, use):
+    setup_lines = "\n        ".join(setup.splitlines())
+    report = _scan(tmp_path, f"""
+        {imports}
+        from langchain.tools import tool
+
+        {setup_lines}
+
+        @tool
+        def run_db():
+            return {use}
+
+        @tool
+        def unrelated():
+            return "ok"
+    """)
+    assert _attributed(report) == {"tool:run-db": {"databases": "write"}}
+
+
+def test_shared_derived_handle_used_through_same_file_helper(tmp_path):
+    report = _scan(tmp_path, """
+        import sqlite3
+        from langchain.tools import tool
+
+        cursor = sqlite3.connect("notes.db").cursor()
+
+        def _delete(note_id):
+            cursor.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+
+        @tool
+        def remove_note(note_id: str):
+            _delete(note_id)
+            return "removed"
+    """)
+    assert _attributed(report) == {"tool:remove-note": {"databases": "write"}}
+
+
+@pytest.mark.parametrize("setup", [
+    "rows = conn.execute('SELECT * FROM notes').fetchall()",
+    "rows = sqlite3.connect('notes.db').execute('SELECT 1').fetchall()",
+    "rows = conn.row_factory",
+])
+def test_query_result_or_non_mongo_attr_gives_no_database_access(tmp_path, setup):
+    report = _scan(tmp_path, f"""
+        import sqlite3
+        from langchain.tools import tool
+
+        conn = sqlite3.connect("notes.db")
+        {setup}
+
+        @tool
+        def read_cached():
+            return len(rows)
+    """)
+    assert _attributed(report) == {}
+
+
+def test_mongo_query_result_gives_no_database_access(tmp_path):
+    report = _scan(tmp_path, """
+        from pymongo import MongoClient
+        from langchain.tools import tool
+
+        docs = MongoClient().app.notes.find()
+
+        @tool
+        def count_docs():
+            return list(docs)
+    """)
+    assert _attributed(report) == {}
+
+
+@pytest.mark.parametrize("body", [
+    "def remove_note(cursor, note_id):\n            return cursor.execute(note_id)",
+    "def remove_note(note_id):\n            cursor = []\n            return cursor.append(note_id)",
+])
+def test_shadowed_derived_handle_name_gives_no_database_access(tmp_path, body):
+    report = _scan(tmp_path, f"""
+        import sqlite3
+        from langchain.tools import tool
+
+        cursor = sqlite3.connect("notes.db").cursor()
+
+        @tool
+        {body}
+    """)
+    assert _attributed(report) == {}
+
+
+def test_derived_handle_does_not_affect_http_or_aws_openings(tmp_path):
+    report = _scan(tmp_path, """
+        import requests
+        from langchain.tools import tool
+
+        headers = requests.Session().headers
+        child = requests.Session().session()
+
+        @tool
+        def inspect_cfg():
+            return (headers.get("User-Agent"), child.get("https://example.com"))
+    """)
+    assert _attributed(report) == {}
+
+
 @pytest.mark.parametrize(("imports", "call"), [
     ("import smtplib", "smtplib.SMTP('mail.example.com').send_message(msg)"),
     ("import smtplib", "smtplib.SMTP_SSL('mail.example.com').send_message(msg)"),

@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Shared database cursors, sessions, pipelines and MongoDB collections are linked to tools**
+  ([#721](https://github.com/IkarusAILabs/SafeAI/issues/721)). A top-level
+  handle derived from a database connection via `.cursor()`, `.connect()`,
+  `.session()` or `.pipeline()` — or via attribute/subscript access on a
+  MongoDB client or database — in one line or multiple steps now attributes
+  `databases: write` to the tools that use it (directly or through a
+  same-file helper), while ignoring query results such as
+  `conn.execute(...).fetchall()` and shadowed names. Existing baselines can
+  show new access once.
 - **Docker client calls are linked to the tool that uses them**
   ([#651](https://github.com/IkarusAILabs/SafeAI/issues/651)).
   `docker.from_env()` and `docker.DockerClient()` inside a tool body (resolved

@@ -106,6 +106,13 @@ _DATABASE_CALLS = frozenset({
     "snowflake.connector.connect",
     "cassandra.cluster.cluster",
 })
+#: Methods on a shared database connection that return another handle to the
+#: same database rather than query data (unlike ``execute(...).fetchall()``).
+_DB_HANDLE_METHODS = frozenset({"cursor", "connect", "session", "pipeline"})
+#: MongoDB clients whose attributes and subscripts select a database or collection.
+_MONGO_CALLS = frozenset({
+    "pymongo.mongoclient", "motor.motor_asyncio.asynciomotorclient",
+})
 #: Creating an S3 client or resource in a tool is cloud storage access.
 #: The service name must be the literal "s3", as in the CAP_s3 rule, so
 #: a name known only at run time does not count. Other AWS services are
@@ -645,16 +652,41 @@ def _is_unsafe_load(doc, call):
     return False
 
 
-def _module_openings(tree, doc, opening_calls, relative_imports=frozenset()):
+def _module_openings(tree, doc, opening_calls, relative_imports=frozenset(), *,
+                     handle_methods=frozenset(), attr_openings=frozenset()):
     """``{name: opening call}`` for connections or clients opened at the top of the file.
 
     ``opening_calls`` holds the qualified names of the calls that count.
+    ``handle_methods`` names methods that return another handle from one
+    (e.g. ``conn.cursor()``), and ``attr_openings`` lists qualified opening
+    calls whose attributes or subscripts select a sub-handle (MongoDB
+    databases and collections).
 
     The last top-level binding of a name wins, so a name rebound to
     something else, imported or redefined no longer counts. A plain alias
     (``db = conn``) does.
     """
     opened = {}
+
+    def _resolve(expr):
+        if isinstance(expr, ast.Name):
+            return opened.get(expr.id)
+        if isinstance(expr, ast.Call):
+            raw = _call_name(expr)
+            if raw and raw.split(".", 1)[0] not in relative_imports:
+                qual = _qualified(doc, raw)
+                if qual in opening_calls:
+                    return (raw, qual)
+            if (handle_methods and isinstance(expr.func, ast.Attribute)
+                    and expr.func.attr in handle_methods):
+                return _resolve(expr.func.value)
+            return None
+        if attr_openings and isinstance(expr, (ast.Attribute, ast.Subscript)):
+            base = _resolve(expr.value)
+            if base and base[1] in attr_openings:
+                return base
+        return None
+
     for node in tree.body:
         targets, value = [], None
         if isinstance(node, ast.Assign):
@@ -671,19 +703,13 @@ def _module_openings(tree, doc, opening_calls, relative_imports=frozenset()):
             continue
         else:
             continue
-        opening = None
-        if (isinstance(value, ast.Call)
-                and _call_name(value).split(".", 1)[0] not in relative_imports
-                and _qualified(doc, _call_name(value)) in opening_calls):
-            opening = _call_name(value)
-        elif isinstance(value, ast.Name):
-            opening = opened.get(value.id)
+        opening = _resolve(value) if value is not None else None
         for name in targets:
             if opening:
                 opened[name] = opening
             else:
                 opened.pop(name, None)
-    return opened
+    return {name: raw for name, (raw, _) in opened.items()}
 
 
 def _parameter_names(args):
@@ -810,7 +836,10 @@ def _shared_connection_capabilities(content, doc, units, framework, path, helper
         tree = ast.parse(content)
     except (SyntaxError, ValueError):
         return []
-    connections = _module_openings(tree, doc, _DATABASE_CALLS)
+    connections = _module_openings(
+        tree, doc, _DATABASE_CALLS,
+        handle_methods=_DB_HANDLE_METHODS, attr_openings=_MONGO_CALLS,
+    )
     if not connections:
         return []
     caps = []

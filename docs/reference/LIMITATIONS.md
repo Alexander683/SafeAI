@@ -55,11 +55,15 @@ cannot tell you is essential to using its results responsibly.
   be missing from the authority comparison altogether, although the
   capability finding is still reported.
 - **Connections are followed only within one file** — a database
-  connection opened at the top of a file belongs to a tool in that file
-  that uses it, itself or through a helper that is followed as above, and
-  also to a tool defined inside a function. A connection passed in as an
-  argument, set on `self`, opened inside the function around the tool, or
-  imported from another file is not followed.
+  connection opened at the top of a file — including a cursor, session,
+  pipeline (`cursor()`, `connect()`, `session()`, `pipeline()`), or MongoDB
+  database/collection attribute or subscript derived from it — belongs to a
+  tool in that file that uses it, itself or through a helper that is
+  followed as above, and also to a tool defined inside a function. A
+  connection passed in as an argument, set on `self`, opened inside the
+  function around the tool, built through a separate factory such as
+  SQLAlchemy's `sessionmaker(bind=engine)`, or imported from another file
+  is not followed.
 - **Clients opened outside a tool are only partly followed** — a
   `requests.Session()`, `httpx.Client()`, `httpx.AsyncClient()` or
   `aiohttp.ClientSession()` opened at the top of the same file is followed to a tool that calls a method
