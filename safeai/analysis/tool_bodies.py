@@ -104,6 +104,7 @@ _DATABASE_CALLS = frozenset({
     "elasticsearch.elasticsearch", "elasticsearch.asyncelasticsearch",
     "clickhouse_connect.get_client", "clickhouse_connect.get_async_client",
     "snowflake.connector.connect",
+    "cassandra.cluster.cluster",
 })
 #: Creating an S3 client or resource in a tool is cloud storage access.
 #: The service name must be the literal "s3", as in the CAP_s3 rule, so

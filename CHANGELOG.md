@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `smolagents.default_tools` imports) to `code_exec: execute`, while ignoring
   unused imports, local classes, other packages, and project-defined
   `smolagents` packages with the same name.
+- **Cassandra connections are recognised as database access**
+  ([#702](https://github.com/IkarusAILabs/SafeAI/issues/702)).
+  `cassandra.cluster.Cluster()` (both inside a tool body and via a
+  module-level cluster used by a tool) now reports `databases: write`, while
+  unused imports and local modules with a similar name are ignored. Existing
+  baselines can show new access once.
 - **ClickHouse connections are recognised as database access**
   ([#702](https://github.com/IkarusAILabs/SafeAI/issues/702)).
   `clickhouse_connect.get_client()` and `clickhouse_connect.get_async_client()`
